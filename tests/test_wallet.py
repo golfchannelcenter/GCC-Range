@@ -1,23 +1,21 @@
 import random
+from datetime import datetime
 
 import pytest
 from sqlalchemy import func, select
 
 from app import wallet
-from app.models import (BEARER_ISSUER, BEARER_SHARED, USE_GOLF, USE_VENDY, Allocation, Member, Promotion, Topup,
-                        WalletLot)
+from app.models import BEARER_ISSUER, BEARER_SHARED, USE_GOLF, USE_VENDY, Allocation, Charge, Topup, WalletLot
 from app.promotions import create_promotion, update_promotion
 from app.settlement import deferred_revenue, intercompany, revenue_by_company
 from app.wallet import WalletError
 from tests.conftest import baht
 
-FAR = None
-
 
 def promo(w, **kw):
     """โปร 10,000 ได้ 2,000 แบบเฉลี่ย (ค่าเริ่มต้น)"""
     args = dict(user=w["admin"], name="เติม 10,000 ได้ 2,000", branch_id=None, cost_bearer=BEARER_SHARED,
-                min_topup=baht(10_000), bonus_fixed=baht(2_000), starts_at=__import__("datetime").datetime(2020, 1, 1))
+                min_topup=baht(10_000), bonus_fixed=baht(2_000), starts_at=datetime(2020, 1, 1))
     args.update(kw)
     return create_promotion(w["db"], **args)
 
@@ -119,7 +117,6 @@ def test_cross_company_issuer_promo_settles_full_credit(world):
 
 
 def test_intercompany_report_nets_both_directions(world, past):
-    from datetime import datetime
     promo(world)
     topup(world, 10_000)                                   # ก้อนรามอินทรา
     topup(world, 1_000, branch="b_bk", staff="staff_bk")   # ก้อนบางแค (ใช้ทีหลังตาม FIFO)
@@ -182,7 +179,6 @@ def test_manager_promo_forced_to_own_branch_and_issuer(world):
 
 
 def test_promo_rules_lock_after_first_use(world):
-    from datetime import datetime
     p = promo(world, ends_at=datetime(2099, 1, 1))
     update_promotion(world["db"], user=world["admin"], promo=p, bonus_fixed=baht(2_500))  # ยังไม่มีใครใช้ แก้ได้
     topup(world, 10_000)
@@ -221,7 +217,7 @@ def test_random_operations_keep_every_satang(world, seed):
             if rnd.random() < 0.1:
                 c = rnd.choice(charges)
                 if c.reversal_of_id is None and not db.execute(
-                        select(func.count()).where(__import__("app").models.Charge.reversal_of_id == c.id)).scalar():
+                        select(func.count()).where(Charge.reversal_of_id == c.id)).scalar():
                     mgr = world["mgr_ri"] if c.branch_id == world["b_ri"].id else world["mgr_bk"]
                     wallet.reverse_charge(db, original=c, approver=mgr, reason="test")
     db.commit()

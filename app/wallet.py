@@ -96,8 +96,9 @@ def applicable_promotions(db: Session, branch: Branch, cash: int, now: datetime 
 # ---------------------------------------------------------------- top-up
 
 def topup(db: Session, *, member: Member, branch: Branch, staff: User, cash: int, method: str,
-          promotion_id: int | None = None, now: datetime | None = None) -> Topup:
-    """เติมเงินที่เคาน์เตอร์ ถ้าไม่ระบุโปร ระบบเลือกโปรที่ให้โบนัสมากที่สุดให้เอง"""
+          promotion_id: int | None = None, no_promotion: bool = False, shift_id: int | None = None,
+          now: datetime | None = None) -> Topup:
+    """เติมเงินที่เคาน์เตอร์ ถ้าไม่ระบุโปร ระบบเลือกโปรที่ให้โบนัสมากที่สุดให้เอง (no_promotion=True = ไม่ใช้โปร)"""
     now = now or utcnow()
     if not staff.active:
         raise WalletError("บัญชีพนักงานถูกปิดใช้งาน")
@@ -116,13 +117,13 @@ def topup(db: Session, *, member: Member, branch: Branch, staff: User, cash: int
         promo = next((p for p in choices if p.id == promotion_id), None)
         if promo is None:
             raise WalletError("โปรโมชั่นนี้ใช้กับยอดเติมนี้ไม่ได้")
-    elif choices:
+    elif choices and not no_promotion:
         promo = choices[0]
     bonus = compute_bonus(promo, cash) if promo else 0
 
     t = Topup(receipt_no=next_doc_no(db, branch.company_id, "RC", now), member_id=member.id,
               company_id=branch.company_id, branch_id=branch.id, staff_id=staff.id, method=method,
-              cash=cash, bonus=bonus, promotion_id=promo.id if promo else None, created_at=now)
+              cash=cash, bonus=bonus, promotion_id=promo.id if promo else None, shift_id=shift_id, created_at=now)
     db.add(t)
     db.flush()
     db.add(WalletLot(member_id=member.id, company_id=branch.company_id, branch_id=branch.id, topup_id=t.id,
@@ -135,13 +136,14 @@ def topup(db: Session, *, member: Member, branch: Branch, staff: User, cash: int
     return t
 
 
-def void_topup(db: Session, *, topup_row: Topup, approver: User, reason: str) -> None:
+def void_topup(db: Session, *, topup_row: Topup, approver: User, reason: str, shift_id: int | None = None) -> None:
     """ยกเลิกการเติมเงิน (เช่น กดยอดผิด) ทำได้เฉพาะเมื่อก้อนนั้นยังไม่ถูกใช้เลย"""
     _require_approver(approver)
     if not reason.strip():
         raise WalletError("กรุณาใส่เหตุผล")
     if topup_row.voided_at:
         raise WalletError("รายการนี้ถูกยกเลิกไปแล้ว")
+    _require_branch_access(approver, db.get(Branch, topup_row.branch_id))
     _lock_member(db, topup_row.member_id)
     lot = db.execute(select(WalletLot).where(WalletLot.topup_id == topup_row.id).with_for_update()).scalar_one()
     if lot.cash_remaining != lot.cash or lot.bonus_remaining != lot.bonus:
@@ -150,6 +152,7 @@ def void_topup(db: Session, *, topup_row: Topup, approver: User, reason: str) ->
     lot.bonus_remaining = 0
     topup_row.voided_at = utcnow()
     topup_row.voided_by = approver.id
+    topup_row.void_shift_id = shift_id
     audit(db, approver, "topup_void", "topup", topup_row.id, {"reason": reason, "cash": lot.cash, "bonus": lot.bonus},
           branch_id=topup_row.branch_id)
     db.flush()

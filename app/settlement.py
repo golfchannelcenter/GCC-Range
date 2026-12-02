@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import BEARER_ISSUER, Allocation, Company, Topup, WalletLot
+from .models import BEARER_ISSUER, Allocation, Company, TaxDoc, Topup, WalletLot
 
 
 def month_range_utc(year: int, month: int) -> tuple[datetime, datetime]:
@@ -27,6 +27,17 @@ def revenue_by_company(db: Session, start: datetime, end: datetime) -> dict[int,
         .group_by(Allocation.issuer_company_id)
     ).all()
     return {cid: {"revenue": rev or 0, "discount": disc or 0} for cid, rev, disc in rows}
+
+
+def taxdoc_revenue(db: Session, start: datetime, end: datetime) -> dict[int, dict]:
+    """รายได้ตามใบกำกับภาษี (ใบกำกับภาษี - ใบลดหนี้) ต่อบริษัท ทั้งขายจากกระเป๋าและขายเงินสด/โอน/บัตร
+    พร้อมส่วนลด (โบนัสที่ถูกใช้) จากการตัดกระเป๋า"""
+    rows = db.execute(select(TaxDoc.company_id, func.sum(TaxDoc.amount), func.sum(TaxDoc.vat))
+                      .where(TaxDoc.created_at >= start, TaxDoc.created_at < end).group_by(TaxDoc.company_id)).all()
+    out = {cid: {"revenue": a or 0, "vat": v or 0, "discount": 0} for cid, a, v in rows}
+    for cid, d in revenue_by_company(db, start, end).items():
+        out.setdefault(cid, {"revenue": 0, "vat": 0, "discount": 0})["discount"] = d["discount"]
+    return out
 
 
 def deferred_revenue(db: Session) -> dict[int, dict]:

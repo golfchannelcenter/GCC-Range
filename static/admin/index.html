@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>หลังบ้าน — GCC Range</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+main{max-width:1200px}
+.frm{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:4px 12px;align-items:end}
+.frm label.f{margin-top:6px}
+.chk{display:flex;gap:6px;align-items:center;min-height:44px}
+pre{white-space:pre-wrap;font-size:12px;margin:0}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.kpi div{background:#fff;border:1px solid var(--line);border-radius:14px;padding:12px}
+.kpi b{display:block;font-size:20px}
+</style>
+</head>
+<body>
+<header class="top"><div><b>GCC หลังบ้าน</b> <small id="hb"></small></div><div style="display:flex;gap:8px"><a class="btn sm ghost" style="text-decoration:none;display:inline-flex;align-items:center" href="/counter">เคาน์เตอร์</a><button class="btn sm ghost" id="bOut" hidden>ออกจากระบบ</button></div></header>
+<main id="root"></main>
+<script src="/static/common.js"></script>
+<script>
+const api = makeApi("gcc_range_token");
+const $ = id => document.getElementById(id);
+const S = {me: null, companies: [], tab: null, branchId: null};
+const TABS = [
+  ["report", "รายงานเดือน", ["admin", "accountant", "manager"]],
+  ["shifts", "กะ", ["admin", "accountant", "manager"]],
+  ["promos", "โปรโมชั่น", ["admin", "manager"]],
+  ["products", "สินค้า", ["admin", "manager"]],
+  ["bays", "เบย์", ["admin", "manager"]],
+  ["users", "ผู้ใช้", ["admin"]],
+  ["companies", "บริษัท", ["admin"]],
+  ["audit", "ประวัติการทำรายการ", ["admin", "accountant", "manager"]],
+];
+const branches = () => S.companies.flatMap(c => c.branches);
+const bname = id => branches().find(b => b.id === id)?.name || "ทุกสาขา";
+const toLocalInput = iso => { if (!iso) return ""; const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
+
+async function boot() {
+  if (!api.token.get()) return loginView($("root"), api, "เข้าสู่ระบบหลังบ้าน", boot);
+  S.me = await api("/api/auth/me");
+  if (S.me.role === "staff") { $("root").innerHTML = `<div class="empty">บัญชีพนักงานใช้ได้เฉพาะ <a href="/counter">หน้าเคาน์เตอร์</a></div>`; return; }
+  S.companies = await api("/api/admin/companies");
+  S.branchId = S.me.branch_id || branches()[0]?.id;
+  $("hb").textContent = `· ${S.me.display_name} (${ROLE[S.me.role]}${S.me.branch_name ? " · " + S.me.branch_name : ""})`;
+  $("bOut").hidden = false; $("bOut").onclick = () => { api.token.set(null); location.reload(); };
+  const tabs = TABS.filter(t => t[2].includes(S.me.role));
+  S.tab = S.tab || tabs[0][0];
+  $("root").innerHTML = `<div class="tabs" id="tabs">${tabs.map(t => `<button data-t="${t[0]}">${t[1]}</button>`).join("")}</div><div id="view"></div>`;
+  $("tabs").onclick = e => { const b = e.target.closest("[data-t]"); if (b) show(b.dataset.t); };
+  show(S.tab);
+}
+function show(t) {
+  S.tab = t;
+  document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  $("view").innerHTML = `<div class="empty">กำลังโหลด…</div>`;
+  ({report, shifts, promos, products, bays, users, companies, audit})[t]().catch(e => { $("view").innerHTML = `<div class="empty">${esc(e.message)}</div>`; });
+}
+function branchPicker(onChange) {
+  if (S.me.role !== "admin") return `<p class="note">สาขา: <b>${esc(S.me.branch_name)}</b></p>`;
+  setTimeout(() => { $("bp").onchange = e => { S.branchId = +e.target.value; onChange(); }; });
+  return `<label class="f" for="bp">สาขา</label><select id="bp" style="max-width:280px">${branches().map(b => `<option value="${b.id}" ${b.id === S.branchId ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select>`;
+}
+const save = async (fn, msg = "บันทึกแล้ว") => { try { await fn(); toast(msg); show(S.tab); } catch (e) { toast(e.message, 1); } };
+
+// ---------------------------------------------------------------- report
+async function report() {
+  const now = new Date(); S.ym = S.ym || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const [y, m] = S.ym.split("-").map(Number);
+  const r = await api(`/api/admin/reports/month?year=${y}&month=${m}`);
+  const salesTbl = `<h3>ยอดขายสินค้าตีกอล์ฟ</h3><div class="scroll"><table><thead><tr><th>สาขา</th><th>ประเภท</th><th>ชำระ</th><th class="n">จำนวน</th><th class="n">ยอด</th></tr></thead><tbody>
+    ${r.sales.map(s => `<tr><td>${esc(s.branch)}</td><td>${KIND[s.kind]}</td><td>${PAY[s.pay]}</td><td class="n">${s.count}</td><td class="n mono">${money(s.amount)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">ไม่มีรายการ</td></tr>`}</tbody></table></div>`;
+  const head = `<div class="box"><label class="f" for="ym">เดือน</label><input id="ym" type="month" value="${S.ym}" style="max-width:220px"></div>`;
+  if (S.me.role === "manager") { $("view").innerHTML = head + `<div class="box">${salesTbl}</div>`; return bindYm(); }
+  const cos = Object.entries(r.companies);
+  $("view").innerHTML = head + `
+    <div class="box"><h3>ต่อบริษัท</h3><div class="scroll"><table><thead><tr><th>บริษัท</th><th class="n">รับเงินเติม</th><th class="n">โบนัสที่ให้</th><th class="n">รายได้ (รวม VAT)</th><th class="n">VAT</th><th class="n">ส่วนลด</th><th class="n">คงเหลือในกระเป๋า*</th></tr></thead><tbody>
+    ${cos.map(([id, n]) => { const t = r.topups[n] || {}, v = r.revenue[n] || {}, d = r.deferred_now[n] || {};
+      return `<tr><td style="min-width:200px">${esc(n)}${["admin", "accountant"].includes(S.me.role) ? `<br><a class="btn sm ghost" style="text-decoration:none;white-space:nowrap;display:inline-flex;align-items:center;margin-top:6px" href="#" data-csv="${id}">ดาวน์โหลดใบกำกับภาษี CSV</a>` : ""}</td><td class="n mono">${money(t.cash)}</td><td class="n mono">${money(t.bonus)}</td><td class="n mono">${money(v.revenue)}</td><td class="n mono">${money(v.vat)}</td><td class="n mono">${money(v.discount)}</td><td class="n mono">${money(d.cash)}<br><small class="muted">โบนัส ${money(d.bonus)}</small></td></tr>`; }).join("")}</tbody></table></div>
+    <p class="note" style="margin-top:8px">รายได้ = ใบกำกับภาษี − ใบลดหนี้ · ส่วนลด = โบนัสที่ลูกค้าใช้ · * คงเหลือในกระเป๋า (รายได้รับล่วงหน้า) เป็นยอด ณ ตอนนี้ ไม่ใช่สิ้นเดือน</p></div>
+    <div class="box"><h3>เคลียร์ยอดระหว่างบริษัท</h3>${r.intercompany.map(x => `<div class="row"><span><b>${esc(x.payer)}</b> จ่าย <b>${esc(x.payee)}</b></span><b class="mono">${money(x.net)}</b></div>
+      ${Object.entries(x.gross).filter(([, g]) => g).map(([k, g]) => `<div class="row muted" style="font-size:14px"><span>${esc(k)}: เงินจริง ${money(g.cash_part)}${g.issuer_bonus_part ? ` + โบนัสโปรแบบ 1 ${money(g.issuer_bonus_part)}` : ""}</span><span class="mono">${money(g.total)}</span></div>`).join("")}`).join("") || `<p class="note">ไม่มีการใช้ข้ามบริษัทในเดือนนี้</p>`}</div>
+    <div class="box">${salesTbl}</div>`;
+  bindYm();
+  $("view").onclick = async e => {
+    const a = e.target.closest("[data-csv]"); if (!a) return; e.preventDefault();
+    const res = await fetch(`/api/admin/reports/taxdocs.csv?year=${y}&month=${m}&company_id=${a.dataset.csv}`, {headers: {Authorization: "Bearer " + api.token.get()}});
+    if (!res.ok) return toast("ดาวน์โหลดไม่สำเร็จ", 1);
+    const url = URL.createObjectURL(await res.blob()); const l = document.createElement("a"); l.href = url; l.download = `taxdocs-${a.dataset.csv}-${S.ym}.csv`; l.click(); URL.revokeObjectURL(url);
+  };
+}
+function bindYm() { $("ym").onchange = e => { S.ym = e.target.value; show("report"); }; }
+
+// ---------------------------------------------------------------- shifts
+async function shifts() {
+  const rows = await api("/api/admin/reports/shifts?days=14");
+  $("view").innerHTML = `<div class="box scroll"><table><thead><tr><th>สาขา</th><th>พนักงาน</th><th>เปิด</th><th>ปิด</th><th class="n">เงินสดที่ควรมี</th><th class="n">นับได้</th><th class="n">ขาด/เกิน</th><th>หมายเหตุ</th></tr></thead><tbody>
+    ${rows.map(s => `<tr><td>${esc(s.branch)}</td><td>${esc(s.staff)}</td><td>${fmtDT(s.opened_at)}</td><td>${s.closed_at ? fmtDT(s.closed_at) : '<span class="pill y">เปิดอยู่</span>'}</td>
+      <td class="n mono">${money(s.closed_at ? s.expected_cash : s.summary.expected_cash)}</td><td class="n mono">${s.closed_at ? money(s.counted_cash) : "-"}</td>
+      <td class="n mono">${s.diff == null ? "-" : s.diff === 0 ? "ตรง" : `<span class="pill ${s.diff < 0 ? "red" : "y"}">${s.diff > 0 ? "+" : "-"}${money(Math.abs(s.diff))}</span>`}</td><td>${esc(s.note)}</td></tr>`).join("") || `<tr><td colspan="8" class="muted">ยังไม่มีกะใน 14 วัน</td></tr>`}</tbody></table></div>`;
+}
+
+// ---------------------------------------------------------------- promotions
+async function promos() {
+  const rows = await api("/api/admin/promotions");
+  const isAdmin = S.me.role === "admin";
+  $("view").innerHTML = `<div class="box"><div class="row"><h3>โปรโมชั่นเติมเงิน</h3><button class="btn sm" id="pnew">สร้างโปร</button></div>
+    <p class="note">ระบบเลือกโปรที่ให้โบนัสมากที่สุดให้ตอนเติมเงิน · โปรที่มีคนใช้แล้วแก้กติกาไม่ได้ (แก้ได้แค่ชื่อ ปิดโปร หรือเลื่อนวันสิ้นสุดให้เร็วขึ้น)</p>
+    <div class="scroll"><table><thead><tr><th>ชื่อ</th><th>สาขา</th><th>ผู้แบกต้นทุน</th><th class="n">เติมขั้นต่ำ</th><th class="n">โบนัส</th><th>ช่วงเวลา</th><th>สถานะ</th><th></th></tr></thead><tbody>
+    ${rows.map(p => `<tr><td>${esc(p.name)}</td><td>${esc(bname(p.branch_id))}</td><td>${p.cost_bearer === "issuer" ? "แบบ 1: บริษัทที่จัดโปร" : "แบบ 2: เฉลี่ย"}</td><td class="n mono">${money(p.min_topup)}</td>
+      <td class="n mono">${p.bonus_fixed ? money(p.bonus_fixed) : ""}${p.bonus_fixed && p.bonus_percent_bp ? " + " : ""}${p.bonus_percent_bp ? p.bonus_percent_bp / 100 + "%" : ""}</td>
+      <td>${fmtDT(p.starts_at)} – ${p.ends_at ? fmtDT(p.ends_at) : "ไม่กำหนด"}</td><td>${p.active ? '<span class="pill">เปิด</span>' : '<span class="pill red">ปิด</span>'} ${p.locked ? '<span class="pill y">มีคนใช้แล้ว</span>' : ""}</td>
+      <td><button class="btn sm ghost" data-e="${p.id}">แก้ไข</button></td></tr>`).join("") || `<tr><td colspan="8" class="muted">ยังไม่มีโปร</td></tr>`}</tbody></table></div></div>`;
+  const form = p => {
+    const lock = p?.locked;
+    modal(`<h3>${p ? "แก้ไขโปร" : "สร้างโปร"}</h3><form id="pf" class="frm">
+      <div style="grid-column:1/-1"><label class="f">ชื่อ</label><input name="name" type="text" required value="${esc(p?.name || "")}"></div>
+      <div><label class="f">สาขา</label><select name="branch_id" ${lock || !isAdmin ? "disabled" : ""}>${isAdmin ? `<option value="">ทุกสาขา (โปรส่วนกลาง)</option>` : ""}${branches().filter(b => isAdmin || b.id === S.me.branch_id).map(b => `<option value="${b.id}" ${p?.branch_id === b.id || (!p && !isAdmin) ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></div>
+      <div><label class="f">ผู้แบกต้นทุนเมื่อใช้ข้ามบริษัท</label><select name="cost_bearer" ${lock || !isAdmin ? "disabled" : ""}><option value="shared" ${p?.cost_bearer === "shared" ? "selected" : ""}>แบบ 2: เฉลี่ยตามการใช้งาน</option><option value="issuer" ${p?.cost_bearer === "issuer" || !isAdmin ? "selected" : ""}>แบบ 1: บริษัทที่จัดโปรแบก</option></select></div>
+      <div><label class="f">เติมขั้นต่ำ (บาท)</label><input name="min_topup" type="number" min="0" step="0.01" value="${p ? p.min_topup / 100 : 0}" ${lock ? "disabled" : ""}></div>
+      <div><label class="f">โบนัสคงที่ (บาท)</label><input name="bonus_fixed" type="number" min="0" step="0.01" value="${p ? p.bonus_fixed / 100 : 0}" ${lock ? "disabled" : ""}></div>
+      <div><label class="f">โบนัส % ของยอดเติม</label><input name="bonus_pct" type="number" min="0" max="100" step="0.01" value="${p ? p.bonus_percent_bp / 100 : 0}" ${lock ? "disabled" : ""}></div>
+      <div><label class="f">เริ่ม</label><input name="starts_at" type="datetime-local" value="${toLocalInput(p?.starts_at)}" ${lock ? "disabled" : ""}></div>
+      <div><label class="f">สิ้นสุด (ว่าง = ไม่กำหนด)</label><input name="ends_at" type="datetime-local" value="${toLocalInput(p?.ends_at)}"></div>
+      <div class="chk"><input type="checkbox" name="active" id="pa" ${!p || p.active ? "checked" : ""}><label for="pa">เปิดใช้งาน</label></div>
+      </form><div class="grid2" style="margin-top:12px"><button class="btn" id="pok">บันทึก</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+      m.querySelector("#pok").onclick = () => {
+        const f = m.querySelector("#pf"), v = n => f.elements[n].value;
+        const body = {name: v("name"), branch_id: v("branch_id") ? +v("branch_id") : null, cost_bearer: v("cost_bearer"),
+          min_topup: toSatang(v("min_topup") || 0), bonus_fixed: toSatang(v("bonus_fixed") || 0), bonus_percent_bp: Math.round(parseFloat(v("bonus_pct") || 0) * 100),
+          starts_at: v("starts_at") || null, ends_at: v("ends_at") || null, active: f.elements.active.checked};
+        save(async () => { await api(p ? `/api/admin/promotions/${p.id}` : "/api/admin/promotions", {method: p ? "PUT" : "POST", body}); close(); });
+      };
+    });
+  };
+  $("pnew").onclick = () => form(null);
+  $("view").onclick = e => { const b = e.target.closest("[data-e]"); if (b) form(rows.find(p => p.id === +b.dataset.e)); };
+}
+
+// ---------------------------------------------------------------- products
+async function products() {
+  const rows = await api(`/api/admin/products?branch_id=${S.branchId}`);
+  $("view").innerHTML = `<div class="box">${branchPicker(() => show("products"))}<div class="row" style="margin-top:8px"><h3>สินค้าตีกอล์ฟ</h3><button class="btn sm" id="xnew">เพิ่มสินค้า</button></div>
+    <div class="scroll"><table><thead><tr><th>ลำดับ</th><th>ชื่อ</th><th>ประเภท</th><th class="n">ราคา</th><th class="n">นาที</th><th class="n">ลูก</th><th>สถานะ</th><th></th></tr></thead><tbody>
+    ${rows.map(p => `<tr><td>${p.sort}</td><td>${esc(p.name)}</td><td>${KIND[p.kind]}</td><td class="n mono">${money(p.price)}</td><td class="n">${p.minutes}</td><td class="n">${p.balls || "-"}</td><td>${p.active ? '<span class="pill">ขาย</span>' : '<span class="pill red">ปิด</span>'}</td><td><button class="btn sm ghost" data-e="${p.id}">แก้ไข</button></td></tr>`).join("") || `<tr><td colspan="8" class="muted">ยังไม่มีสินค้า</td></tr>`}</tbody></table></div>
+    <p class="note" style="margin-top:8px">รายชั่วโมง: "นาที" = ความยาวต่อ 1 หน่วย · รายถาด/รายลูก: "นาที" = เวลาตีสูงสุดหลังรับลูก</p></div>`;
+  const form = p => modal(`<h3>${p ? "แก้ไขสินค้า" : "เพิ่มสินค้า"} · ${esc(bname(S.branchId))}</h3><form id="xf" class="frm">
+      <div style="grid-column:1/-1"><label class="f">ชื่อ</label><input name="name" type="text" value="${esc(p?.name || "")}"></div>
+      <div><label class="f">ประเภท</label><select name="kind">${Object.entries(KIND).map(([k, n]) => `<option value="${k}" ${p?.kind === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+      <div><label class="f">ราคา (บาท)</label><input name="price" type="number" min="0" step="0.01" value="${p ? p.price / 100 : ""}"></div>
+      <div><label class="f">นาที</label><input name="minutes" type="number" min="1" value="${p?.minutes || 60}"></div>
+      <div><label class="f">จำนวนลูก</label><input name="balls" type="number" min="0" value="${p?.balls || 0}"></div>
+      <div><label class="f">ลำดับแสดง</label><input name="sort" type="number" value="${p?.sort || 0}"></div>
+      <div class="chk"><input type="checkbox" name="active" id="xa" ${!p || p.active ? "checked" : ""}><label for="xa">เปิดขาย</label></div></form>
+      <div class="grid2" style="margin-top:12px"><button class="btn" id="xok">บันทึก</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#xok").onclick = () => {
+      const f = m.querySelector("#xf").elements;
+      const body = {branch_id: S.branchId, name: f.name.value, kind: f.kind.value, price: toSatang(f.price.value || 0), minutes: +f.minutes.value, balls: +f.balls.value, sort: +f.sort.value, active: f.active.checked};
+      save(async () => { await api(p ? `/api/admin/products/${p.id}` : "/api/admin/products", {method: p ? "PUT" : "POST", body}); close(); });
+    };
+  });
+  $("xnew").onclick = () => form(null);
+  $("view").querySelector("table").onclick = e => { const b = e.target.closest("[data-e]"); if (b) form(rows.find(p => p.id === +b.dataset.e)); };
+}
+
+// ---------------------------------------------------------------- bays
+async function bays() {
+  const rows = await api(`/api/admin/bays?branch_id=${S.branchId}`);
+  $("view").innerHTML = `<div class="box">${branchPicker(() => show("bays"))}
+    <h3 style="margin-top:10px">เพิ่มเบย์</h3><div class="frm"><div><label class="f">ตั้งแต่เบย์</label><input id="b1" type="number" min="1" value="${(rows.at(-1)?.number || 0) + 1}"></div><div><label class="f">ถึงเบย์</label><input id="b2" type="number" min="1"></div><div><label class="f">ป้าย (เช่น ชั้น 2)</label><input id="bl" type="text"></div><div><button class="btn" id="badd">เพิ่ม</button></div></div></div>
+    <div class="box scroll"><table><thead><tr><th>เบย์</th><th>ป้าย</th><th>รหัสเบย์ใน Trackman</th><th>สถานะ</th><th></th></tr></thead><tbody>
+    ${rows.map(b => `<tr data-id="${b.id}"><td><b>${b.number}</b></td><td><input type="text" data-k="label" value="${esc(b.label)}"></td><td><input type="text" data-k="trackman_bay_id" value="${esc(b.trackman_bay_id)}"></td>
+      <td><label class="chk"><input type="checkbox" data-k="active" ${b.active ? "checked" : ""}> เปิดใช้</label></td><td><button class="btn sm ghost" data-save>บันทึก</button></td></tr>`).join("") || `<tr><td colspan="5" class="muted">ยังไม่มีเบย์</td></tr>`}</tbody></table></div>`;
+  $("badd").onclick = () => save(async () => { const r = await api("/api/admin/bays/bulk", {method: "POST", body: {branch_id: S.branchId, first: +$("b1").value, last: +($("b2").value || $("b1").value), label: $("bl").value}}); toast(`เพิ่ม ${r.added} เบย์`); }, "เพิ่มเบย์แล้ว");
+  $("view").querySelector("table").onclick = e => {
+    if (!e.target.closest("[data-save]")) return;
+    const tr = e.target.closest("tr"), g = k => tr.querySelector(`[data-k=${k}]`);
+    save(() => api(`/api/admin/bays/${tr.dataset.id}`, {method: "PUT", body: {label: g("label").value, trackman_bay_id: g("trackman_bay_id").value, active: g("active").checked}}));
+  };
+}
+
+// ---------------------------------------------------------------- users
+async function users() {
+  const rows = await api("/api/admin/users");
+  $("view").innerHTML = `<div class="box"><div class="row"><h3>ผู้ใช้</h3><button class="btn sm" id="unew">เพิ่มผู้ใช้</button></div><div class="scroll"><table><thead><tr><th>ชื่อผู้ใช้</th><th>ชื่อ</th><th>บทบาท</th><th>สาขา</th><th>สถานะ</th><th></th></tr></thead><tbody>
+    ${rows.map(u => `<tr><td>${esc(u.username)}</td><td>${esc(u.display_name)}</td><td>${ROLE[u.role]}</td><td>${u.branch_id ? esc(bname(u.branch_id)) : "-"}</td><td>${u.active ? '<span class="pill">ใช้งาน</span>' : '<span class="pill red">ปิด</span>'}</td><td><button class="btn sm ghost" data-e="${u.id}">แก้ไข</button></td></tr>`).join("")}</tbody></table></div></div>`;
+  const form = u => modal(`<h3>${u ? "แก้ไขผู้ใช้" : "เพิ่มผู้ใช้"}</h3><form id="uf" class="frm">
+      <div><label class="f">ชื่อผู้ใช้</label><input name="username" type="text" value="${esc(u?.username || "")}" ${u ? "disabled" : ""}></div>
+      <div><label class="f">ชื่อที่แสดง</label><input name="display_name" type="text" value="${esc(u?.display_name || "")}"></div>
+      <div><label class="f">บทบาท</label><select name="role">${Object.entries(ROLE).map(([k, n]) => `<option value="${k}" ${u?.role === k ? "selected" : ""}>${n}</option>`).join("")}</select></div>
+      <div><label class="f">สาขา (พนักงาน/ผู้จัดการ)</label><select name="branch_id"><option value="">-</option>${branches().map(b => `<option value="${b.id}" ${u?.branch_id === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}</select></div>
+      <div><label class="f">${u ? "รหัสผ่านใหม่ (ว่าง = ไม่เปลี่ยน)" : "รหัสผ่าน (8 ตัวขึ้นไป)"}</label><input name="password" type="password" autocomplete="new-password"></div>
+      <div class="chk"><input type="checkbox" name="active" id="ua" ${!u || u.active ? "checked" : ""}><label for="ua">ใช้งาน</label></div></form>
+      <div class="grid2" style="margin-top:12px"><button class="btn" id="uok">บันทึก</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#uok").onclick = () => {
+      const f = m.querySelector("#uf").elements;
+      const body = {username: u?.username || f.username.value, display_name: f.display_name.value, role: f.role.value, branch_id: f.branch_id.value ? +f.branch_id.value : null, password: f.password.value || null, active: f.active.checked};
+      save(async () => { await api(u ? `/api/admin/users/${u.id}` : "/api/admin/users", {method: u ? "PUT" : "POST", body}); close(); });
+    };
+  });
+  $("unew").onclick = () => form(null);
+  $("view").querySelector("table").onclick = e => { const b = e.target.closest("[data-e]"); if (b) form(rows.find(u => u.id === +b.dataset.e)); };
+}
+
+// ---------------------------------------------------------------- companies
+async function companies() {
+  S.companies = await api("/api/admin/companies");
+  $("view").innerHTML = S.companies.map(c => `<div class="box" data-id="${c.id}"><h3>${esc(c.name)} <span class="muted" style="font-weight:400">· เลขเอกสารขึ้นต้น ${esc(c.doc_prefix)} · สาขา ${c.branches.map(b => esc(b.name)).join(", ")}</span></h3>
+    <div class="frm"><div><label class="f">ชื่อบริษัท (ใช้ในใบกำกับภาษี)</label><input type="text" data-k="name" value="${esc(c.name)}"></div><div><label class="f">เลขประจำตัวผู้เสียภาษี</label><input type="text" data-k="tax_id" value="${esc(c.tax_id)}"></div>
+    <div style="grid-column:1/-1"><label class="f">ที่อยู่</label><input type="text" data-k="address" value="${esc(c.address)}"></div><div><button class="btn" data-save>บันทึก</button></div></div></div>`).join("");
+  $("view").onclick = e => {
+    if (!e.target.closest("[data-save]")) return;
+    const box = e.target.closest("[data-id]"), g = k => box.querySelector(`[data-k=${k}]`).value;
+    save(() => api(`/api/admin/companies/${box.dataset.id}`, {method: "PUT", body: {name: g("name"), tax_id: g("tax_id"), address: g("address")}}));
+  };
+}
+
+// ---------------------------------------------------------------- audit
+async function audit() {
+  const rows = await api("/api/admin/reports/audit?limit=300");
+  $("view").innerHTML = `<div class="box scroll"><table><thead><tr><th>เวลา</th><th>ผู้ทำ</th><th>การกระทำ</th><th>รายการ</th><th>รายละเอียด</th></tr></thead><tbody>
+    ${rows.map(a => `<tr><td style="white-space:nowrap">${fmtDT(a.at)}</td><td>${esc(a.user)}</td><td>${esc(a.action)}</td><td>${esc(a.entity)} #${a.entity_id ?? ""}</td><td><pre>${esc(JSON.stringify(a.detail))}</pre></td></tr>`).join("") || `<tr><td colspan="5" class="muted">ไม่มี</td></tr>`}</tbody></table></div>`;
+}
+
+boot();
+</script>
+</body>
+</html>

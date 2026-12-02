@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>เคาน์เตอร์ — GCC</title>
+<link rel="stylesheet" href="/static/common.css">
+<style>
+main{max-width:1400px}
+.layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(340px,1fr);gap:14px;align-items:start}
+@media(max-width:900px){.layout{grid-template-columns:1fr}}
+.bays{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px}
+.bay{border:2px solid var(--line);border-radius:14px;background:#fff;padding:8px 10px;text-align:start;min-height:84px;display:flex;flex-direction:column;gap:2px}
+.bay b{font-size:20px}.bay small{font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bay .t{font-weight:700;font-variant-numeric:tabular-nums}
+.bay.free{border-color:#b7dcc4}.bay.busy{background:#eef6ff;border-color:#9cc7ef}
+.bay.warn{background:#fff7d6;border-color:var(--y)}.bay.over{background:#fde7e2;border-color:var(--r)}
+.bay.off{background:#eee;border-color:#ddd;color:#999}
+.bay.sel{outline:3px solid var(--g);outline-offset:2px}
+.legend{display:flex;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mute);margin:8px 0 0}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-inline-end:4px;vertical-align:-1px;border:2px solid}
+.prod{display:flex;gap:8px;flex-wrap:wrap}
+.prod button{flex:1 1 120px;border:2px solid var(--line);background:#fff;border-radius:12px;padding:8px;text-align:start}
+.prod button.on{border-color:var(--g);background:var(--g2)}
+.seg{display:flex;gap:6px;flex-wrap:wrap}.seg button{flex:1;border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px}
+.seg button.on{background:var(--g);color:#fff;border-color:var(--g)}
+.bal{display:flex;gap:10px}.bal div{flex:1;background:var(--g2);border-radius:12px;padding:8px 10px}
+.bal b{display:block;font-size:20px}
+.mlist button{display:flex;justify-content:space-between;width:100%;border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px 10px;margin-top:6px;text-align:start}
+.stats{display:flex;gap:8px;flex-wrap:wrap;font-size:14px}
+</style>
+</head>
+<body>
+<header class="top"><div><b>GCC เคาน์เตอร์</b> <small id="hb"></small></div><div id="hr" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div></header>
+<main id="root"></main>
+<script src="/static/common.js"></script>
+<script>
+const api0 = makeApi("gcc_range_token");
+const S = {ctx: null, bays: [], member: null, selBay: null, prod: null, qty: 1, pay: null, extend: null, tab: "main", branchId: null};
+try { S.branchId = localStorage.getItem("gcc_range_branch"); } catch {}
+const q = () => S.branchId ? `branch_id=${S.branchId}` : "";
+const api = (path, opts) => api0(path + (path.includes("?") ? "&" : "?") + q(), opts);
+const $ = id => document.getElementById(id);
+
+async function boot() {
+  if (!api0.token.get()) return loginView($("root"), api0, "เข้าสู่ระบบเคาน์เตอร์", boot);
+  try { S.ctx = await api("/api/counter/context"); }
+  catch (e) {
+    if (e.message.includes("เลือกสาขา")) return pickBranch();
+    if (e.message.includes("สิทธิ์")) { $("root").innerHTML = `<div class="empty">บัญชีนี้ใช้หน้าเคาน์เตอร์ไม่ได้ · <a href="/admin">ไปหน้าหลังบ้าน</a></div>`; return header(); }
+    return toast(e.message, 1);
+  }
+  header(); render(); refreshBays();
+}
+
+async function pickBranch() {
+  const cs = await api0("/api/admin/companies");
+  const bs = cs.flatMap(c => c.branches.filter(b => b.active));
+  $("root").innerHTML = `<div class="login"><h2>เลือกสาขา</h2>${bs.map(b => `<button class="btn full" style="margin-top:8px" data-b="${b.id}">${esc(b.name)}</button>`).join("")}</div>`;
+  $("root").onclick = e => { const b = e.target.closest("[data-b]"); if (!b) return; S.branchId = b.dataset.b; try { localStorage.setItem("gcc_range_branch", S.branchId); } catch {} $("root").onclick = null; boot(); };
+}
+
+function header() {
+  const c = S.ctx;
+  $("hb").textContent = c ? `· ${c.branch.name} · ${c.user.name}` : "";
+  const sh = c?.shift;
+  $("hr").innerHTML = (c ? (sh ? `<span class="pill">กะเปิดอยู่ · เงินสดในลิ้นชัก ${money(sh.summary.expected_cash)}</span><button class="btn sm ghost" id="bClose">ปิดกะ</button>`
+                              : `<button class="btn sm" style="background:var(--y);color:var(--ink)" id="bOpen">เปิดกะ</button>`) : "")
+    + (c && c.user.role === "admin" ? `<button class="btn sm ghost" id="bBr">เปลี่ยนสาขา</button>` : "")
+    + (c && c.user.role !== "staff" ? `<a class="btn sm ghost" style="text-decoration:none;display:inline-flex;align-items:center" href="/admin">หลังบ้าน</a>` : "")
+    + `<button class="btn sm ghost" id="bOut">ออกจากระบบ</button>`;
+  $("bOut").onclick = () => { api0.token.set(null); try { localStorage.removeItem("gcc_range_branch"); } catch {} location.reload(); };
+  $("bOpen") && ($("bOpen").onclick = openShift);
+  $("bClose") && ($("bClose").onclick = closeShift);
+  $("bBr") && ($("bBr").onclick = () => { S.branchId = null; try { localStorage.removeItem("gcc_range_branch"); } catch {} boot(); });
+}
+
+async function reloadCtx() { S.ctx = await api("/api/counter/context"); header(); drawStats(); }
+function drawStats() { const el = $("stats"); if (!el) return; const t = S.ctx.today, n = k => t[k]?.count || 0; el.textContent = `วันนี้: รายชั่วโมง ${n("hour")} · รายถาด ${n("tray")} · รายลูก ${n("ball")}`; }
+
+// ---------------------------------------------------------------- layout
+function render() {
+  $("root").innerHTML = `
+  <div class="tabs"><button data-t="main" class="${S.tab === "main" ? "on" : ""}">เบย์ & ขาย</button><button data-t="sales" class="${S.tab === "sales" ? "on" : ""}">รายการขายวันนี้</button></div>
+  ${S.tab === "main" ? `<div class="layout">
+    <section><div class="box"><div class="row"><h3>เบย์ ${esc(S.ctx.branch.name)}</h3>
+      <div class="stats muted" id="stats"></div></div>
+      <div class="bays" id="bays"></div>
+      <div class="legend"><span><i style="border-color:#b7dcc4"></i>ว่าง</span><span><i style="border-color:#9cc7ef;background:#eef6ff"></i>ใช้งาน</span><span><i style="border-color:var(--y);background:#fff7d6"></i>เหลือ ≤ 5 นาที</span><span><i style="border-color:var(--r);background:#fde7e2"></i>หมดเวลา</span><span><i style="border-color:#ddd;background:#eee"></i>ปิด</span></div></div></section>
+    <section><div class="box" id="cust"></div><div class="box" id="sell"></div></section></div>`
+  : `<div class="box scroll" id="sales"></div>`}`;
+  $("root").querySelector(".tabs").onclick = e => { const b = e.target.closest("[data-t]"); if (b) { S.tab = b.dataset.t; render(); } };
+  if (S.tab === "main") { drawStats(); drawBays(); drawCust(); drawSell(); } else drawSales();
+}
+
+// ---------------------------------------------------------------- bays
+let bayTimer, tickTimer;
+async function refreshBays() {
+  clearTimeout(bayTimer);
+  try { S.bays = await api("/api/counter/bays"); S.loadedAt = Date.now(); drawBays(); } catch (e) { if (e.message !== "401") toast(e.message, 1); }
+  bayTimer = setTimeout(refreshBays, 15000);
+}
+const left = s => s.seconds_left - Math.floor((Date.now() - S.loadedAt) / 1000);
+const fmtLeft = sec => sec <= 0 ? `เกิน ${Math.ceil(-sec / 60)} น.` : `${Math.floor(sec / 3600) ? Math.floor(sec / 3600) + ":" : ""}${String(Math.floor(sec % 3600 / 60)).padStart(Math.floor(sec / 3600) ? 2 : 1, "0")}:${String(sec % 60).padStart(2, "0")}`;
+function drawBays() {
+  const el = $("bays"); if (!el) return;
+  el.innerHTML = S.bays.map(b => {
+    const s = b.session, l = s ? left(s) : 0;
+    const cls = !b.active ? "off" : !s ? "free" : l <= 0 ? "over" : l <= 300 ? "warn" : "busy";
+    return `<button class="bay ${cls} ${S.selBay === b.id ? "sel" : ""}" data-bay="${b.id}" ${!b.active ? "disabled" : ""}>
+      <b>${b.number}</b>${s ? `<span class="t">${fmtLeft(l)}</span><small>${esc(s.customer)} · ${KIND[s.kind]}</small>` : `<small>${b.active ? "ว่าง" : "ปิด"}${b.label ? " · " + esc(b.label) : ""}</small>`}</button>`;
+  }).join("") || `<div class="empty">ยังไม่มีเบย์ ตั้งค่าที่หน้าหลังบ้าน</div>`;
+  el.onclick = e => { const b = e.target.closest("[data-bay]"); if (b) bayClick(+b.dataset.bay); };
+  clearTimeout(tickTimer); tickTimer = setTimeout(drawBays, 1000);
+}
+function bayClick(id) {
+  const b = S.bays.find(x => x.id === id);
+  if (!b.session) { S.selBay = S.selBay === id ? null : id; S.extend = null; drawBays(); drawSell(); return; }
+  const s = b.session;
+  modal(`<h3>เบย์ ${b.number} · ${esc(s.customer)}</h3>
+    <p class="muted">${KIND[s.kind]} · เริ่ม ${fmtTime(s.started_at)} · หมด ${fmtTime(s.ends_at)} (${fmtLeft(left(s))})</p>
+    <div class="grid2"><button class="btn" data-a="ext">ต่อเวลา</button><button class="btn ghost" data-a="move">ย้ายเบย์</button>
+    <button class="btn red" data-a="end">จบ session</button><button class="btn ghost" data-close>ปิด</button></div>`, (m, close) => {
+    m.querySelector("[data-a=ext]").onclick = () => { close(); S.extend = s; S.selBay = null; S.prod = S.ctx.products.find(p => p.kind === "hour") || null; if (s.member_id) loadMember(s.member_id); drawBays(); drawSell(); toast("เลือกจำนวนชั่วโมงและวิธีจ่าย แล้วกดต่อเวลา"); };
+    m.querySelector("[data-a=end]").onclick = async () => { try { await api(`/api/counter/sessions/${s.id}/end`, {method: "POST"}); close(); toast("จบ session แล้ว"); refreshBays(); } catch (e) { toast(e.message, 1); } };
+    m.querySelector("[data-a=move]").onclick = () => { close(); moveBay(s); };
+  });
+}
+function moveBay(s) {
+  const free = S.bays.filter(b => b.active && !b.session);
+  modal(`<h3>ย้ายเบย์</h3><label class="f">ไปเบย์</label><select id="mb">${free.map(b => `<option value="${b.id}">${b.number}</option>`).join("")}</select>
+    <label class="f">เหตุผล</label><input id="mr" type="text" placeholder="เช่น จอเสีย">
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="mok">ย้าย</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#mok").onclick = async () => { try { await api(`/api/counter/sessions/${s.id}/move`, {method: "POST", body: {to_bay_id: +m.querySelector("#mb").value, reason: m.querySelector("#mr").value}}); close(); toast("ย้ายเบย์แล้ว"); refreshBays(); } catch (e) { toast(e.message, 1); } };
+  });
+}
+
+// ---------------------------------------------------------------- customer
+function drawCust() {
+  const el = $("cust"); if (!el) return;
+  const m = S.member;
+  if (!m) {
+    el.innerHTML = `<h3>ลูกค้า</h3><div style="display:flex;gap:6px"><input id="ms" type="text" placeholder="ค้นหาเบอร์โทรหรือชื่อ" autocomplete="off"><button class="btn ghost" id="mnew">สมาชิกใหม่</button></div><div class="mlist" id="ml"></div><p class="note" style="margin-top:8px">ไม่เลือกสมาชิก = ขายแบบ walk-in จ่ายเงินสด/โอน/บัตร</p>`;
+    let h; $("ms").oninput = e => { clearTimeout(h); h = setTimeout(() => search(e.target.value), 250); };
+    $("mnew").onclick = newMember;
+    return;
+  }
+  const b = m.balance;
+  el.innerHTML = `<div class="row"><h3>${esc(m.name || "สมาชิก")} <span class="muted" style="font-weight:400">${esc(m.phone)}</span></h3><button class="btn sm ghost" id="mclr">เปลี่ยนลูกค้า</button></div>
+    <div class="bal"><div>เงินจริง<b class="mono">${money(b.cash)}</b></div><div>โบนัส<b class="mono">${money(b.bonus)}</b></div><div>ใช้ตีกอล์ฟได้<b class="mono">${money(b.golf_available)}</b></div></div>
+    <div style="display:flex;gap:6px;margin-top:10px"><button class="btn" id="mtop" style="flex:1">เติมเงิน</button><button class="btn ghost" id="mhist">ประวัติ</button></div>`;
+  $("mclr").onclick = () => { S.member = null; if (S.pay === "wallet") S.pay = null; drawCust(); drawSell(); };
+  $("mtop").onclick = topup;
+  $("mhist").onclick = history;
+}
+async function search(v) {
+  if (v.trim().length < 2) { $("ml").innerHTML = ""; return; }
+  try {
+    const rows = await api(`/api/counter/members?q=${encodeURIComponent(v)}`);
+    $("ml").innerHTML = rows.map(r => `<button data-m="${r.id}"><span>${esc(r.name || "-")} <span class="muted">${esc(r.phone)}</span></span><span class="mono">${money(r.balance.golf_available)}</span></button>`).join("") || `<p class="note">ไม่พบ</p>`;
+    $("ml").onclick = e => { const b = e.target.closest("[data-m]"); if (b) { const r = rows.find(x => x.id === +b.dataset.m); S.member = r; S.pay = "wallet"; drawCust(); drawSell(); } };
+  } catch (e) { toast(e.message, 1); }
+}
+async function loadMember(id) { try { S.member = await api(`/api/counter/members/${id}`); S.pay = "wallet"; drawCust(); drawSell(); } catch (e) { toast(e.message, 1); } }
+function newMember() {
+  modal(`<h3>สมัครสมาชิก</h3><label class="f">เบอร์โทร</label><input id="np" type="tel" inputmode="tel"><label class="f">ชื่อ</label><input id="nn" type="text">
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="nok">สมัคร</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#nok").onclick = async () => { try { S.member = await api("/api/counter/members", {method: "POST", body: {phone: m.querySelector("#np").value, name: m.querySelector("#nn").value}}); S.pay = "wallet"; close(); toast("สมัครสมาชิกแล้ว"); drawCust(); drawSell(); } catch (e) { toast(e.message, 1); } };
+  });
+}
+function topup() {
+  if (!S.ctx.shift) return toast("กรุณาเปิดกะก่อน", 1);
+  modal(`<h3>เติมเงิน · ${esc(S.member.name || S.member.phone)}</h3>
+    <label class="f">ยอดเงินที่รับ (บาท)</label><input id="ta" type="number" inputmode="decimal" min="1" step="0.01">
+    <label class="f">ช่องทาง</label><div class="seg" id="tm"><button data-v="cash" class="on">เงินสด</button><button data-v="transfer">โอน</button><button data-v="card">บัตร</button></div>
+    <label class="f">โปรโมชั่น</label><div id="tp" class="note">ใส่ยอดเพื่อดูโปรที่ใช้ได้</div>
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="tok">ยืนยันเติมเงิน</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    let method = "cash", promos = [], promoId = null, h;
+    m.querySelector("#tm").onclick = e => { const b = e.target.closest("[data-v]"); if (!b) return; method = b.dataset.v; m.querySelectorAll("#tm button").forEach(x => x.classList.toggle("on", x === b)); };
+    const drawP = () => { m.querySelector("#tp").innerHTML = promos.length ? promos.map(p => `<label style="display:block;margin:4px 0"><input type="radio" name="pp" value="${p.id}" ${p.id === promoId ? "checked" : ""}> ${esc(p.name)} · <b>โบนัส ${money(p.bonus)}</b></label>`).join("") + `<label style="display:block;margin:4px 0"><input type="radio" name="pp" value="" ${promoId === null ? "checked" : ""}> ไม่ใช้โปร</label>` : `<span class="muted">ไม่มีโปรสำหรับยอดนี้</span>`; };
+    m.querySelector("#tp").onchange = e => { promoId = e.target.value ? +e.target.value : null; };
+    m.querySelector("#ta").oninput = e => { clearTimeout(h); h = setTimeout(async () => { const c = toSatang(e.target.value); if (!(c > 0)) { promos = []; return drawP(); } promos = await api(`/api/counter/promotions/preview?cash=${c}`); promoId = promos[0]?.id ?? null; drawP(); }, 250); };
+    m.querySelector("#tok").onclick = async e => {
+      const cash = toSatang(m.querySelector("#ta").value); if (!(cash > 0)) return toast("ใส่ยอดเงิน", 1);
+      const p = promos.find(x => x.id === promoId);
+      if (!confirm(`รับเงิน ${money(cash)} (${PAY[method]})${p ? ` + โบนัส ${money(p.bonus)}` : ""} ?`)) return;
+      e.target.disabled = true;
+      try {
+        const body = {member_id: S.member.id, cash, method};
+        if (promoId !== null) body.promotion_id = promoId; else body.no_promotion = true;
+        const r = await api("/api/counter/topups", {method: "POST", body});
+        S.member.balance = r.balance; close(); toast(`เติมเงินแล้ว · ${r.receipt_no}`); drawCust(); reloadCtx();
+      } catch (err) { toast(err.message, 1); e.target.disabled = false; }
+    };
+  });
+}
+async function history() {
+  const d = await api(`/api/counter/members/${S.member.id}`);
+  modal(`<h3>ประวัติ · ${esc(d.name || d.phone)}</h3>
+    <h3 style="margin-top:10px">ก้อนเงินคงเหลือ</h3>${d.lots.map(l => `<div class="row"><span>${esc(l.branch)} · ${fmtDT(l.created_at)}</span><span class="mono">${money(l.cash)} + โบนัส ${money(l.bonus)}</span></div>`).join("") || `<p class="note">ไม่มี</p>`}
+    <h3 style="margin-top:10px">เติมเงิน</h3>${d.topups.map(t => `<div class="row"><span>${fmtDT(t.created_at)} · ${esc(t.branch)} · ${PAY[t.method]} ${t.voided ? '<span class="pill red">ยกเลิก</span>' : ""}</span><span class="mono">${money(t.cash)}${t.bonus ? " +" + money(t.bonus) : ""} ${!t.voided ? `<button class="btn sm ghost" data-vt="${t.id}">ยกเลิก</button>` : ""}</span></div>`).join("") || `<p class="note">ไม่มี</p>`}
+    <h3 style="margin-top:10px">ใช้เงิน</h3>${d.charges.map(c => `<div class="row"><span>${fmtDT(c.created_at)} · ${esc(c.branch)} · ${esc(c.description)}</span><span class="mono">${c.amount < 0 ? "+" + money(-c.amount) : "-" + money(c.amount)}</span></div>`).join("") || `<p class="note">ไม่มี</p>`}
+    <button class="btn ghost full" style="margin-top:12px" data-close>ปิด</button>`, (m, close) => {
+    m.onclick = e => { const b = e.target.closest("[data-vt]"); if (b) { close(); approve(`/api/counter/topups/${b.dataset.vt}/void`, "ยกเลิกการเติมเงิน (ทำได้เฉพาะก้อนที่ยังไม่ถูกใช้)", async r => { S.member.balance = r.balance; drawCust(); reloadCtx(); }); } else if (e.target === m || e.target.closest("[data-close]")) close(); };
+  });
+}
+
+// ---------------------------------------------------------------- sell
+function drawSell() {
+  const el = $("sell"); if (!el) return;
+  const ps = S.ctx.products.filter(p => !S.extend || p.kind === "hour");
+  if (S.prod && !ps.find(p => p.id === S.prod.id)) S.prod = null;
+  const bay = S.bays.find(b => b.id === S.selBay);
+  const pays = S.member ? ["wallet", "cash", "transfer", "card"] : ["cash", "transfer", "card"];
+  if (S.pay && !pays.includes(S.pay)) S.pay = null;
+  const total = S.prod ? S.prod.price * S.qty : 0;
+  el.innerHTML = `<div class="row"><h3>${S.extend ? `ต่อเวลา · ${esc(S.extend.customer)}` : "ขาย"}</h3>${S.extend ? `<button class="btn sm ghost" id="xcan">ยกเลิกต่อเวลา</button>` : ""}</div>
+    <div class="prod" id="prods">${ps.map(p => `<button data-p="${p.id}" class="${S.prod?.id === p.id ? "on" : ""}"><b>${esc(p.name)}</b><br><span class="mono">${money(p.price)}</span> <small class="muted">${KIND[p.kind]} · ${p.minutes} นาที${p.balls ? ` · ${p.balls} ลูก` : ""}</small></button>`).join("") || `<p class="note">ยังไม่มีสินค้า ตั้งค่าที่หน้าหลังบ้าน</p>`}</div>
+    ${S.prod?.kind === "hour" ? `<label class="f">จำนวนชั่วโมง</label><div class="seg" id="qty">${[1, 2, 3, 4].map(n => `<button data-q="${n}" class="${S.qty === n ? "on" : ""}">${n}</button>`).join("")}</div>` : ""}
+    <label class="f">ชำระด้วย</label><div class="seg" id="pay">${pays.map(p => `<button data-v="${p}" class="${S.pay === p ? "on" : ""}">${PAY[p]}</button>`).join("")}</div>
+    ${!S.extend ? `<p class="note" style="margin-top:8px">เบย์: <b>${bay ? bay.number : "ยังไม่เลือก (แตะเบย์ว่างทางซ้าย)"}</b></p>` : ""}
+    ${!S.extend && !S.member ? `<label class="f">ชื่อเรียกลูกค้า (ไม่บังคับ)</label><input id="clabel" type="text" placeholder="walk-in">` : ""}
+    <button class="btn full" id="sok" style="margin-top:12px" ${S.prod && S.pay && (S.extend || bay) ? "" : "disabled"}>${S.extend ? "ต่อเวลา" : "ขายและเปิดเบย์"} · ${money(total)}</button>`;
+  $("prods").onclick = e => { const b = e.target.closest("[data-p]"); if (!b) return; S.prod = S.ctx.products.find(p => p.id === +b.dataset.p); S.qty = 1; drawSell(); };
+  $("qty") && ($("qty").onclick = e => { const b = e.target.closest("[data-q]"); if (b) { S.qty = +b.dataset.q; drawSell(); } });
+  $("pay").onclick = e => { const b = e.target.closest("[data-v]"); if (b) { S.pay = b.dataset.v; drawSell(); } };
+  $("xcan") && ($("xcan").onclick = () => { S.extend = null; drawSell(); });
+  $("sok").onclick = sell;
+}
+async function sell(e) {
+  if (!S.ctx.shift) return toast("กรุณาเปิดกะก่อน", 1);
+  const body = {product_id: S.prod.id, qty: S.qty, pay: S.pay, member_id: S.member?.id || null};
+  if (S.extend) body.extend_session_id = S.extend.id; else { body.bay_id = S.selBay; body.customer_label = $("clabel")?.value || ""; }
+  if (S.pay !== "wallet" && !confirm(`รับเงิน ${money(S.prod.price * S.qty)} (${PAY[S.pay]}) ?`)) return;
+  e.target.disabled = true;
+  try {
+    const r = await api("/api/counter/sales", {method: "POST", body});
+    toast(`${S.extend ? "ต่อเวลาแล้ว" : "ขายแล้ว"} · ${r.docs.map(d => d.doc_no).join(", ")}`);
+    if (r.balance && S.member) S.member.balance = r.balance;
+    S.selBay = null; S.extend = null; S.prod = null; S.qty = 1;
+    drawCust(); drawSell(); refreshBays(); reloadCtx();
+  } catch (err) { toast(err.message, 1); e.target.disabled = false; }
+}
+
+// ---------------------------------------------------------------- sales list & approvals
+async function drawSales() {
+  const rows = await api("/api/counter/sales");
+  $("sales").innerHTML = `<table><thead><tr><th>เวลา</th><th>รายการ</th><th>ลูกค้า</th><th>ชำระ</th><th class="n">ยอด</th><th>พนักงาน</th><th></th></tr></thead><tbody>
+    ${rows.map(s => `<tr${s.voided ? ' style="opacity:.55"' : ""}><td>${fmtTime(s.created_at)}</td><td>${esc(s.product)}${s.qty > 1 ? " x" + s.qty : ""}</td><td>${esc(s.member || "walk-in")}</td><td>${PAY[s.pay]}</td><td class="n mono">${money(s.amount)}</td><td>${esc(s.staff || "")}</td>
+      <td>${s.voided ? `<span class="pill red" title="${esc(s.void_reason)}">ยกเลิกแล้ว</span>` : `<button class="btn sm ghost" data-v="${s.id}">ยกเลิก</button>`}</td></tr>`).join("") || `<tr><td colspan="7" class="muted">ยังไม่มีรายการวันนี้</td></tr>`}</tbody></table>`;
+  $("sales").onclick = e => { const b = e.target.closest("[data-v]"); if (b) approve(`/api/counter/sales/${b.dataset.v}/void`, "ยกเลิกการขาย (คืนเงินเข้ากระเป๋า หรือคืนเงินสดจากลิ้นชัก)", () => { drawSales(); refreshBays(); reloadCtx(); }); };
+}
+function approve(path, title, after) {
+  const self = ["manager", "admin"].includes(S.ctx.user.role);
+  modal(`<h3>${esc(title)}</h3><label class="f">เหตุผล</label><input id="ar" type="text">
+    ${self ? "" : `<p class="note" style="margin-top:10px">ต้องให้ผู้จัดการอนุมัติ</p><label class="f">ชื่อผู้ใช้ผู้จัดการ</label><input id="au" type="text" autocomplete="off"><label class="f">รหัสผ่านผู้จัดการ</label><input id="ap" type="password" autocomplete="off">`}
+    <div class="grid2" style="margin-top:12px"><button class="btn red" id="aok">ยืนยัน</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#aok").onclick = async e => {
+      const body = {reason: m.querySelector("#ar").value};
+      if (!self) { body.approver_username = m.querySelector("#au").value; body.approver_password = m.querySelector("#ap").value; }
+      e.target.disabled = true;
+      try { const r = await api(path, {method: "POST", body}); close(); toast("ทำรายการแล้ว"); after(r); } catch (err) { toast(err.message, 1); e.target.disabled = false; }
+    };
+  });
+}
+
+// ---------------------------------------------------------------- shift
+function openShift() {
+  modal(`<h3>เปิดกะ</h3><label class="f">เงินทอนตั้งต้นในลิ้นชัก (บาท)</label><input id="oc" type="number" inputmode="decimal" min="0" step="0.01" value="0">
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="ook">เปิดกะ</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#ook").onclick = async () => { try { await api("/api/counter/shift/open", {method: "POST", body: {opening_cash: toSatang(m.querySelector("#oc").value || 0)}}); close(); toast("เปิดกะแล้ว"); reloadCtx(); } catch (e) { toast(e.message, 1); } };
+  });
+}
+async function closeShift() {
+  await reloadCtx();
+  const s = S.ctx.shift.summary, rm = s.received_by_method, rf = s.refunds_by_method;
+  modal(`<h3>ปิดกะ</h3>
+    <div class="row"><span>เงินทอนตั้งต้น</span><span class="mono">${money(s.opening_cash)}</span></div>
+    ${["cash", "transfer", "card"].map(k => `<div class="row"><span>รับ${PAY[k]}</span><span class="mono">${money(rm[k] || 0)}${rf[k] ? ` <span class="muted">(คืน ${money(rf[k])})</span>` : ""}</span></div>`).join("")}
+    <div class="row muted"><span>ขายจากกระเป๋าเงินสมาชิก</span><span class="mono">${money(s.wallet_sales)}</span></div>
+    <div class="row muted"><span>โบนัสที่ให้</span><span class="mono">${money(s.topup_bonus)}</span></div>
+    <div class="row"><b>เงินสดที่ควรมีในลิ้นชัก</b><b class="mono">${money(s.expected_cash)}</b></div>
+    <label class="f">นับเงินสดได้จริง (บาท)</label><input id="cc" type="number" inputmode="decimal" step="0.01">
+    <label class="f">หมายเหตุ</label><input id="cn" type="text">
+    <div class="grid2" style="margin-top:12px"><button class="btn" id="cok">ปิดกะ</button><button class="btn ghost" data-close>ยกเลิก</button></div>`, (m, close) => {
+    m.querySelector("#cok").onclick = async () => {
+      const v = m.querySelector("#cc").value; if (v === "") return toast("ใส่ยอดเงินที่นับได้", 1);
+      try {
+        const r = await api("/api/counter/shift/close", {method: "POST", body: {counted_cash: toSatang(v), note: m.querySelector("#cn").value}});
+        close(); toast(r.diff === 0 ? "ปิดกะแล้ว ยอดตรง" : `ปิดกะแล้ว ยอด${r.diff > 0 ? "เกิน" : "ขาด"} ${money(Math.abs(r.diff))}`, r.diff !== 0); reloadCtx();
+      } catch (e) { toast(e.message, 1); }
+    };
+  });
+}
+
+boot();
+</script>
+</body>
+</html>
